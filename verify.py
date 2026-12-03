@@ -45,7 +45,7 @@ def main():
     for dirpath, _dirs, files in os.walk(ROOT):
         for name in files:
             rel = os.path.relpath(os.path.join(dirpath, name), ROOT).replace(os.sep, "/")
-            if rel.startswith(".git/") or "__pycache__" in rel or rel in ("MANIFEST.sha256",) or rel.startswith("app/avatar_vt") or rel.startswith("app/actions") or "/queue/" in rel or rel.startswith("app/work"):
+            if rel.startswith(".git/") or "__pycache__" in rel or rel in ("MANIFEST.sha256",) or rel.startswith("app/avatar_vt") or rel.startswith("app/actions") or "/queue/" in rel or rel.startswith("app/work") or rel.startswith("ask-relay/box/"):
                 continue
             if rel not in listed:
                 problems.append(f"extra: {rel}")

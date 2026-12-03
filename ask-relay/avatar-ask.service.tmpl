@@ -1,14 +1,14 @@
 [Unit]
-Description=Desktop avatar question relay (tap-to-ask)
+Description=Desktop avatar question mailbox (tap-to-ask; answered by the owner's Muse)
 After=network.target
 
 [Service]
 Type=simple
 User=<USER>
 WorkingDirectory=<KIT-DIR>/ask-relay
-Environment=ASK_HOST=<PRIVATE-IP-OF-THIS-MACHINE>
-Environment=ASK_CLAUDE=<PATH-TO-claude-BINARY>
-ExecStart=/usr/bin/python3 <KIT-DIR>/ask-relay/ask_server.py
+# Same PC as the avatar: keep 127.0.0.1. Another machine: its PRIVATE-network address.
+Environment=ASK_HOST=127.0.0.1
+ExecStart=/usr/bin/python3 <KIT-DIR>/ask-relay/ask_mailbox.py
 Restart=on-failure
 RestartSec=3
 

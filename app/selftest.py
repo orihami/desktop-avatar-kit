@@ -506,6 +506,54 @@ def test_generic_size():
        "体の矩形は絵の透明でない所から測る")
 
 
+def test_ask_mailbox():
+    """v1.0.2: tap-to-ask goes to a mailbox; the answer is written by the owner's Muse."""
+    import json
+    import re
+    import tempfile
+    import threading
+    import urllib.request
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    src = open(os.path.join(here, "vt_app.py"), encoding="utf-8").read()
+    urls = re.findall(r'"ask_url",\s*"([^"]+)"', src)
+    ok(bool(urls) and all(u.startswith(("http://127.0.0.1:", "http://localhost:")) for u in urls),
+       "ask_url の既定に個人のアドレスを書かない", str(urls))
+    ok("/answer/" in src, "アプリは id で返事を待つ（ポーリング）")
+    relay = os.path.join(os.path.dirname(here), "ask-relay", "ask_mailbox.py")
+    ok(os.path.isfile(relay), "郵便箱 ask_mailbox.py がある")
+    if not os.path.isfile(relay):
+        return
+    rsrc = open(relay, encoding="utf-8").read()
+    ok("subprocess" not in rsrc and "claude" not in rsrc.lower().replace("claude-", ""),
+       "郵便箱は自分で答えない（AI を呼ばない）")
+    spec = importlib.util.spec_from_file_location("ask_mailbox", relay)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    ok(m.HOST in ("127.0.0.1", os.environ.get("ASK_HOST")), "郵便箱の既定は 127.0.0.1", m.HOST)
+    box = tempfile.mkdtemp(prefix="askbox-")
+    srv = m.make_server("127.0.0.1", 0, box)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d" % srv.server_address[1]
+    try:
+        req = urllib.request.Request(base + "/ask", data=json.dumps({"q": "テスト", "src": "pc"}).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            qid = json.loads(r.read().decode("utf-8"))["id"]
+        with urllib.request.urlopen(base + "/answer/" + qid, timeout=5) as r:
+            ok(json.loads(r.read().decode("utf-8")).get("status") == "pending", "答えが置かれるまでは pending")
+        ok([x["q"] for x in m.pending(box)] == ["テスト"], "Muse は --pending で未回答の質問を見られる")
+        m.write_answer(qid, "こたえ", box)
+        with urllib.request.urlopen(base + "/answer/" + qid, timeout=5) as r:
+            res = json.loads(r.read().decode("utf-8"))
+        ok(res == {"status": "done", "a": "こたえ"}, "Muse の答えが届く", str(res))
+        ok(m.pending(box) == [], "答えた質問は未回答の一覧から消える")
+        ok(m.lookup("../etc", box) is None, "id の形でないものは受け付けない")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 if __name__ == "__main__":
     test_build()
     test_brain()
@@ -516,6 +564,7 @@ if __name__ == "__main__":
     test_generic_size()
     test_size()
     test_perch_calm()
+    test_ask_mailbox()
     try:
         avatar_core._selftest()
     except AssertionError as e:

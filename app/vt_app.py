@@ -168,6 +168,16 @@ class Window:
         self.u32.UpdateLayeredWindow(self.hwnd, self.sdc, ct.byref(dst), ct.byref(self.size), self.mdc,
                                      ct.byref(self.src), 0, ct.byref(self.blend), 2)
 
+    def set_click_through(self, on):
+        ex = self.u32.GetWindowLongW(self.hwnd, -20)
+        new = (ex | 0x20) if on else (ex & ~0x20)
+        if new != ex:
+            self.u32.SetWindowLongW(self.hwnd, -20, new)
+
+    def raise_top(self):
+        # back to the top of the topmost band, without stealing activation
+        self.u32.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+
 
 class Desk:
     """Win32 lookups: the window in use, what state it is in, and where its top edge is."""
@@ -202,6 +212,13 @@ class Desk:
         """The primary taskbar window (Shell_TrayWnd), or None."""
         h = self.u32.FindWindowW("Shell_TrayWnd", None)
         return int(h) if h else None
+
+    def class_of(self, hwnd):
+        if not hwnd:
+            return ""
+        buf = self.ct.create_unicode_buffer(64)
+        self.u32.GetClassNameW(self.wt.HWND(hwnd), buf, 64)
+        return buf.value
 
     def foreground(self):
         h = self.u32.GetForegroundWindow()
@@ -524,12 +541,32 @@ class VtApp:
         url = str(self.cfg.get("ask_url", "http://127.0.0.1:8931/ask"))
 
         def work():
+            # The mailbox pattern: file the question, then poll for Muse's
+            # own answer. Muse (the personal agent) reads the question in
+            # its chat and writes the reply back, so this can take a while.
             try:
                 import urllib.request
-                req = urllib.request.Request(url, data=json.dumps({"q": q}).encode("utf-8"),
+                src = str(self.cfg.get("ask_src", "pc"))
+                req = urllib.request.Request(url, data=json.dumps({"q": q, "src": src}).encode("utf-8"),
                                              headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=130) as r:
-                    ans = json.loads(r.read().decode("utf-8")).get("a", "")
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    qid = json.loads(r.read().decode("utf-8"))["id"]
+                base = url[:-4] if url.endswith("/ask") else url
+                deadline = time.time() + 300
+                ans = ""
+                while time.time() < deadline:
+                    time.sleep(3)
+                    try:
+                        with urllib.request.urlopen(f"{base}/answer/{qid}", timeout=20) as r:
+                            res = json.loads(r.read().decode("utf-8"))
+                    except Exception:
+                        continue  # a network blip must not lose Muse's answer
+
+                    if res.get("status") == "done":
+                        ans = res.get("a", "")
+                        break
+                if not ans:
+                    ans = "（返事がまだ来ないみたい。もう一度聞いて）"
             except Exception as ex:
                 ans = f"（届かなかった: {ex.__class__.__name__}）"
             self.root.after(0, lambda: self._ask_show(ans))
@@ -682,6 +719,39 @@ class VtApp:
         return 0.6 if int(t * 6) % 2 == 0 else 0.1
 
     # --- frame -----------------------------------------------------------------
+    def _zorder(self, now):
+        """Stay above the taskbar, but let clicks through where she covers it.
+
+        The taskbar is topmost too and rises over her when it is clicked, so
+        her place at the top of the band is re-asserted periodically (but not
+        while a shell flyout such as Start or the calendar is open). Where
+        her window overlaps the taskbar, it turns click-through while the
+        cursor is there, so the buttons underneath stay pressable; her body
+        above the bar stays grabbable.
+        """
+        try:
+            fg = self.desk.foreground()
+            if self.desk.class_of(fg) != "Windows.UI.Core.CoreWindow":
+                self.win.raise_top()
+            through = False
+            if not self._dragging:
+                tray = getattr(self, "_tray", None) or self.desk.tray_hwnd()
+                if tray:
+                    self._tray = tray
+                    inf = self.desk.info(tray, allow_tray=True)
+                    if inf:
+                        pt = self.win.wt.POINT()
+                        self.win.u32.GetCursorPos(self.win.ct.byref(pt))
+                        g = self.perch.offset(now)
+                        wx = g[0] - self.feet_px[0]
+                        wy = g[1] + self._lower - self.feet_px[1]
+                        tl, tt, tr, tb = inf["rect"]
+                        if tl <= pt.x <= tr and tt <= pt.y <= tb and wx <= pt.x <= wx + self.W and wy <= pt.y <= wy + self.H:
+                            through = True
+            self.win.set_click_through(through)
+        except Exception:
+            pass
+
     def _tick(self):
         t0 = time.perf_counter()
         now = self.now()
@@ -708,6 +778,9 @@ class VtApp:
             rect = self.desk.rect_of(self.perch.target_hwnd, self.need_sit, allow_tray=True)
             if rect is not None:
                 self.perch.ground = self.perch.spot(rect)
+        if now - getattr(self, "_z_t", 0.0) >= 0.3:
+            self._z_t = now
+            self._zorder(now)
         g = self.perch.offset(now)
         tgt = self.perch.target_hwnd
         if tgt != getattr(self, "_last_tgt", None):
